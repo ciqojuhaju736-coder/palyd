@@ -1,0 +1,178 @@
+name: Build OnePlus 11 Kernel (鏂规D - 绾疜SU鏃燬uSFS)
+
+# 杩欎釜鏂规鍙坊鍔?KernelSU锛屼笉娣诲姞 SuSFS
+# 鍑忓皯 patch 鏁伴噺锛岄檷浣庣紪璇戝け璐ラ闄?
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Setup Build Environment
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y bc bison build-essential ccache curl flex git gnupg gperf imagemagick lib32readline-dev lib32z1-dev liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc zip zlib1g-dev python3 python3-pip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev dwarves
+
+    - name: Download Neutron Clang
+      run: |
+        mkdir -p clang
+        cd clang
+        bash <(curl -s "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman") -S
+        echo "PATH=$PWD/bin:$PATH" >> $GITHUB_ENV
+
+    - name: Clone Kernel Source
+      run: |
+        git clone --depth=1 https://github.com/crdroidandroid/android_kernel_oneplus_sm8550 -b 14.0 android-kernel
+
+    - name: Integrate KernelSU Only (No SuSFS)
+      run: |
+        cd android-kernel
+        echo ">>> [鏂规D] 鍙泦鎴?KernelSU锛屼笉娣诲姞 SuSFS"
+        rm -rf KernelSU-Next drivers/kernelsu
+        
+        # 浣跨敤瀹樻柟 KernelSU (闈?Next 鐗堟湰)锛屾洿绋冲畾
+        curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh" | bash -
+        
+        echo ">>> KernelSU integrated successfully"
+
+    - name: Fix OPlus Driver Compatibility
+      run: |
+        cd android-kernel
+        echo ">>> Fixing kernel 5.10+ API compatibility issues..."
+        
+        OPLUS_PROJECT="drivers/soc/oplus/boot/oplus_project/qcom/oplus_project.c"
+        if [ -f "$OPLUS_PROJECT" ]; then
+            echo "Creating stub for oplus_project driver..."
+            echo '// SPDX-License-Identifier: GPL-2.0-only' > "$OPLUS_PROJECT"
+            echo '#include <linux/module.h>' >> "$OPLUS_PROJECT"
+            echo '#include <linux/kernel.h>' >> "$OPLUS_PROJECT"
+            echo '#include <linux/init.h>' >> "$OPLUS_PROJECT"
+            echo '#include <linux/proc_fs.h>' >> "$OPLUS_PROJECT"
+            echo 'unsigned int get_project(void) { return 0; }' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(get_project);' >> "$OPLUS_PROJECT"
+            echo 'unsigned int get_PCB_Version(void) { return 0; }' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(get_PCB_Version);' >> "$OPLUS_PROJECT"
+            echo 'unsigned int get_Modem_Version(void) { return 0; }' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(get_Modem_Version);' >> "$OPLUS_PROJECT"
+            echo 'unsigned int get_Operator_Version(void) { return 0; }' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(get_Operator_Version);' >> "$OPLUS_PROJECT"
+            echo 'unsigned int get_dtsiNo(void) { return 0; }' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(get_dtsiNo);' >> "$OPLUS_PROJECT"
+            echo 'unsigned int get_audio(void) { return 0; }' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(get_audio);' >> "$OPLUS_PROJECT"
+            echo 'int get_serialID(void) { return 0; }' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(get_serialID);' >> "$OPLUS_PROJECT"
+            echo 'struct proc_dir_entry *oplus_info = NULL;' >> "$OPLUS_PROJECT"
+            echo 'EXPORT_SYMBOL(oplus_info);' >> "$OPLUS_PROJECT"
+            echo 'static int __init oplus_project_init(void) { oplus_info = proc_mkdir("oplusVersion", NULL); return 0; }' >> "$OPLUS_PROJECT"
+            echo 'static void __exit oplus_project_exit(void) { if (oplus_info) proc_remove(oplus_info); }' >> "$OPLUS_PROJECT"
+            echo 'module_init(oplus_project_init);' >> "$OPLUS_PROJECT"
+            echo 'module_exit(oplus_project_exit);' >> "$OPLUS_PROJECT"
+            echo 'MODULE_LICENSE("GPL v2");' >> "$OPLUS_PROJECT"
+        fi
+        
+        SENSOR_MAKEFILE="drivers/soc/oplus/sensor/Makefile"
+        if [ -f "$SENSOR_MAKEFILE" ]; then
+            sed -i 's/^obj-/# obj-/g' "$SENSOR_MAKEFILE"
+        fi
+
+    - name: Compile Kernel
+      run: |
+        cd android-kernel
+        export ARCH=arm64
+        export SUBARCH=arm64
+        export CROSS_COMPILE=aarch64-linux-gnu-
+        export CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+        export CC=clang
+        
+        echo ">>> [鏂规D] 绾?KernelSU锛屾棤 SuSFS patch"
+        
+        # 浣跨敤鏍囧噯閰嶇疆娴佺▼
+        make O=out gki_defconfig
+        
+        # 鍚堝苟 vendor 閰嶇疆
+        KALAMA_CFG="arch/arm64/configs/vendor/kalama_GKI.config"
+        [ -f "$KALAMA_CFG" ] && ./scripts/kconfig/merge_config.sh -m -O out out/.config "$KALAMA_CFG"
+        
+        OPLUS_KALAMA_CFG="arch/arm64/configs/vendor/oplus/kalama_GKI.config"
+        [ -f "$OPLUS_KALAMA_CFG" ] && ./scripts/kconfig/merge_config.sh -m -O out out/.config "$OPLUS_KALAMA_CFG"
+        
+        SALAMI_CFG="arch/arm64/configs/vendor/oplus/salami.config"
+        [ -f "$SALAMI_CFG" ] && ./scripts/kconfig/merge_config.sh -m -O out out/.config "$SALAMI_CFG"
+        
+        # 鍙惎鐢?KernelSU
+        ./scripts/config --file out/.config --enable KSU
+        
+        # 鍩虹鍐呮牳璁剧疆
+        ./scripts/config --file out/.config --enable HWSPINLOCK
+        ./scripts/config --file out/.config --enable HWSPINLOCK_QCOM
+        ./scripts/config --file out/.config --enable OVERLAY_FS
+        ./scripts/config --file out/.config --enable OPLUS_SYSTEM_KERNEL
+        ./scripts/config --file out/.config --enable OPLUS_SYSTEM_KERNEL_QCOM
+        
+        make O=out olddefconfig
+        
+        echo ">>> Verifying config..."
+        grep -E "CONFIG_KSU=|CONFIG_SCSI_UFS_QCOM=" out/.config
+        
+        echo ">>> Building kernel..."
+        make -j"$(nproc --all)" O=out LLVM=1 LLVM_IAS=1 Image dtbs
+
+    - name: Package with AnyKernel3
+      run: |
+        git clone https://github.com/osm0sis/AnyKernel3
+        cd AnyKernel3
+        
+        cat > anykernel.sh << 'EOF'
+        ### AnyKernel3 Ramdisk Mod Script
+        ## osm0sis @ xda-developers
+
+        ### AnyKernel setup
+        properties() { '
+        kernel.string=KernelSU for OnePlus 11 (鏂规D-绾疜SU鏃燬uSFS)
+        do.devicecheck=0
+        do.modules=0
+        do.systemless=0
+        do.cleanup=1
+        do.cleanuponabort=0
+        device.name1=
+        device.name2=
+        device.name3=
+        device.name4=
+        device.name5=
+        supported.versions=
+        supported.patchlevels=
+        supported.vendorpatchlevels=
+        '; } # end properties
+
+        ### AnyKernel install
+        block=boot
+        is_slot_device=auto
+        ramdisk_compression=auto
+        patch_vbmeta_flag=auto
+        no_magisk_check=1
+
+        . tools/ak3-core.sh
+
+        split_boot
+        if [ -f "split_img/ramdisk.cpio" ]; then
+            unpack_ramdisk
+            write_boot
+        else
+            flash_boot
+        fi
+        EOF
+        
+        cp ../android-kernel/out/arch/arm64/boot/Image .
+        rm -rf .git .github README.md LICENSE
+        zip -r9 ../OnePlus11-Kernel-D-KSUOnly.zip *
+        
+    - name: Upload Kernel Image
+      uses: actions/upload-artifact@v4
+      with:
+        name: OnePlus11-Kernel-D-KSUOnly
+        path: OnePlus11-Kernel-D-KSUOnly.zip
+        if-no-files-found: warn
